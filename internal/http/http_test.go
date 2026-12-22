@@ -801,6 +801,39 @@ func TestUploadSourceRPM(t *testing.T) {
 	require.Equal(t, "/uploads/pkg.src.rpm", <-requestURIs)
 }
 
+func TestUploadMSIX(t *testing.T) {
+	var requests atomic.Int64
+	requestURIs := make(chan string, 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		requestURIs <- r.URL.RequestURI()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(srv.Close)
+
+	file := filepath.Join(t.TempDir(), "pkg.msix")
+	require.NoError(t, os.WriteFile(file, []byte("msix"), 0o644))
+
+	ctx := testctx.Wrap(t.Context())
+	ctx.Artifacts.Add(&artifact.Artifact{
+		Name: "pkg.msix",
+		Path: file,
+		Type: artifact.MSIX,
+		Extra: map[string]any{
+			artifact.ExtraExt:    ".msix",
+			artifact.ExtraFormat: "msix",
+		},
+	})
+
+	require.NoError(t, Upload(ctx, []config.Upload{{
+		Name:   "msix",
+		Mode:   ModeArchive,
+		Target: srv.URL + "/uploads/",
+	}}, "test", func(*http.Response) error { return nil }))
+	require.Equal(t, int64(1), requests.Load())
+	require.Equal(t, "/uploads/pkg.msix", <-requestURIs)
+}
+
 func TestUploadSourceRPMWithUnrelatedIDs(t *testing.T) {
 	var requests atomic.Int64
 	// roomy on purpose: an unexpected extra upload must fail the request

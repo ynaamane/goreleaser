@@ -377,6 +377,37 @@ func TestExecuteSourceRPM(t *testing.T) {
 	require.Equal(t, []string{"pkg.src.rpm"}, dirFiles(t, outDir))
 }
 
+func TestExecutePackages(t *testing.T) {
+	for name, tt := range map[string]struct {
+		typ   artifact.Type
+		extra map[string]any
+	}{
+		"pkg.msix":    {artifact.MSIX, map[string]any{artifact.ExtraExt: ".msix", artifact.ExtraFormat: "msix"}},
+		"pkg.flatpak": {artifact.Flatpak, map[string]any{artifact.ExtraFormat: "flatpak"}},
+		"pkg.run":     {artifact.Makeself, map[string]any{artifact.ExtraExt: ".run", artifact.ExtraFormat: "makeself"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outDir := t.TempDir()
+			file := filepath.Join(t.TempDir(), name)
+			require.NoError(t, os.WriteFile(file, []byte("pkg"), 0o644))
+
+			ctx := testctx.Wrap(t.Context())
+			ctx.Artifacts.Add(&artifact.Artifact{
+				Name:  name,
+				Path:  file,
+				Type:  tt.typ,
+				Extra: tt.extra,
+			})
+
+			require.NoError(t, Execute(ctx, []config.Publisher{{
+				Name: "packages",
+				Cmd:  testlib.Touch(filepath.Join(outDir, "{{ .ArtifactName }}")),
+			}}))
+			require.Equal(t, []string{name}, dirFiles(t, outDir))
+		})
+	}
+}
+
 func TestExecuteCommandCancellationWithDescendantHeldOutputPipe(t *testing.T) {
 	t.Parallel()
 	testlib.SkipIfWindows(t, "uses a unix shell")
