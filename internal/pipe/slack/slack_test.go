@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/caarlos0/log"
@@ -181,6 +182,62 @@ func TestAnnounceDoesNotLeakSecretURLOnNetworkError(t *testing.T) {
 	require.Contains(t, logs.String(), "retrying")
 	require.NotContains(t, logs.String(), secret)
 	require.NotContains(t, err.Error(), secret)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAnnounceRetriesTransientStatus(t *testing.T) {
+	t.Setenv("SLACK_WEBHOOK", "https://hooks.slack.com/services/T000/B000/synthetic")
+
+	for name, tt := range map[string]struct {
+		status     int
+		retryAfter string
+		requests   int
+		wait       time.Duration
+		err        string
+	}{
+		"server error":           {status: http.StatusServiceUnavailable, requests: 2, wait: time.Second},
+		"rate limited":           {status: http.StatusTooManyRequests, requests: 2, wait: time.Second},
+		"rate limited, wait 30s": {status: http.StatusTooManyRequests, retryAfter: "30", requests: 2, wait: 30 * time.Second},
+		"rate limited, no wait":  {status: http.StatusTooManyRequests, retryAfter: "0", requests: 2, wait: time.Second},
+		"permanent failure":      {status: http.StatusNotFound, requests: 1, err: "slack server error: 404 Not Found"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requests := 0
+			prevTransport := http.DefaultTransport
+			http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+				requests++
+				rec := httptest.NewRecorder()
+				if requests == 1 {
+					if tt.retryAfter != "" {
+						rec.Header().Set("Retry-After", tt.retryAfter)
+					}
+					rec.WriteHeader(tt.status)
+				}
+				return rec.Result(), nil
+			})
+			t.Cleanup(func() { http.DefaultTransport = prevTransport })
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx := testctx.WrapWithCfg(t.Context(), config.Project{
+					Announce: config.Announce{Slack: config.Slack{MessageTemplate: "hello"}},
+					Retry:    config.Retry{Attempts: 3, Delay: time.Second, MaxDelay: time.Minute},
+				})
+
+				start := time.Now()
+				err := Pipe{}.Announce(ctx)
+				if tt.err != "" {
+					require.EqualError(t, err, tt.err)
+				} else {
+					require.NoError(t, err)
+				}
+				require.Equal(t, tt.requests, requests)
+				require.Equal(t, tt.wait, time.Since(start))
+			})
+		})
+	}
 }
 
 func TestAnnounceDoesNotLeakMalformedWebhookURL(t *testing.T) {

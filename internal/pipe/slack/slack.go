@@ -3,7 +3,9 @@ package slack
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/caarlos0/log"
@@ -72,8 +74,20 @@ func (p Pipe) Announce(ctx *context.Context) error {
 	}
 
 	return retryx.Do(ctx, ctx.Config.Retry, func() error {
-		return slack.PostWebhookContext(ctx, cfg.Webhook, wm)
-	}, retryx.IsNetworkError)
+		return webhookHTTP(slack.PostWebhookContext(ctx, cfg.Webhook, wm))
+	}, retryx.IsRetriable)
+}
+
+// webhookHTTP wraps the slack SDK errors with their HTTP status and wait time
+// so that status-code-based retry classification works for webhook calls.
+func webhookHTTP(err error) error {
+	if rle, ok := errors.AsType[*slack.RateLimitedError](err); ok {
+		return retryx.HTTPError{Err: err, Status: http.StatusTooManyRequests, RetryAfter: rle.RetryAfter}
+	}
+	if sce, ok := errors.AsType[slack.StatusCodeError](err); ok {
+		return retryx.HTTPError{Err: err, Status: sce.Code}
+	}
+	return err
 }
 
 func parseAdvancedFormatting(ctx *context.Context) (*slack.Blocks, []slack.Attachment, error) {
